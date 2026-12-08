@@ -13,6 +13,7 @@ BALE_TOKEN = os.getenv("BALE_TOKEN")
 BALE_CHAT_ID = os.getenv("BALE_CHAT_ID")
 BALE_URL = f"https://tapi.bale.ai/bot{BALE_TOKEN}/sendMessage"
 
+# جفت‌ارزهای اصلی
 SYMBOLS = ['EURUSD=X', 'GBPUSD=X', 'USDJPY=X', 'AUDUSD=X', 'USDCAD=X']
 TIMEFRAME = "1h"
 
@@ -24,6 +25,10 @@ def send_bale(text):
         print("Bale Error:", e)
 
 def calculate_indicators(df):
+    # 🛠 رفع مشکل MultiIndex در yfinance
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = df.columns.get_level_values(0)
+
     df['EMA20'] = df['Close'].ewm(span=20, adjust=False).mean()
     df['EMA50'] = df['Close'].ewm(span=50, adjust=False).mean()
     
@@ -58,20 +63,27 @@ def main():
             last = df.iloc[-1]
             prev = df.iloc[-2]
             
-            is_buy = (prev['EMA20'] <= prev['EMA50']) and (last['EMA20'] > last['EMA50']) and (50 <= last['RSI'] <= 70)
-            is_sell = (prev['EMA20'] >= prev['EMA50']) and (last['EMA20'] < last['EMA50']) and (30 <= last['RSI'] <= 50)
+            # 🛠 تبدیل صریح به عدد برای جلوگیری از خطای Series
+            last_close = float(last['Close'])
+            last_ema20 = float(last['EMA20'])
+            last_ema50 = float(last['EMA50'])
+            last_rsi = float(last['RSI'])
+            last_atr = float(last['ATR'])
+            
+            prev_ema20 = float(prev['EMA20'])
+            prev_ema50 = float(prev['EMA50'])
+            
+            is_buy = (prev_ema20 <= prev_ema50) and (last_ema20 > last_ema50) and (50 <= last_rsi <= 70)
+            is_sell = (prev_ema20 >= prev_ema50) and (last_ema20 < last_ema50) and (30 <= last_rsi <= 50)
             
             if is_buy or is_sell:
-                entry = float(last['Close'])
-                atr = float(last['ATR'])
-                
                 if is_buy:
-                    sl = entry - (1.5 * atr)
-                    tp = entry + (3.0 * atr)
+                    sl = last_close - (1.5 * last_atr)
+                    tp = last_close + (3.0 * last_atr)
                     sig_type = "🟢 خرید (BUY)"
                 else:
-                    sl = entry + (1.5 * atr)
-                    tp = entry - (3.0 * atr)
+                    sl = last_close + (1.5 * last_atr)
+                    tp = last_close - (3.0 * last_atr)
                     sig_type = "🔴 فروش (SELL)"
                     
                 dec = 2 if "JPY" in symbol else 4
@@ -79,19 +91,23 @@ def main():
                 signals.append({
                     "symbol": symbol.replace("=X", ""),
                     "type": sig_type,
-                    "entry": entry,
+                    "entry": last_close,
                     "sl": sl,
                     "tp": tp,
-                    "rsi": float(last['RSI']),
+                    "rsi": last_rsi,
                     "dec": dec
                 })
                 print(f"✅ سیگنال {sig_type} برای {symbol}")
+            else:
+                print(f"ℹ️ بدون سیگنال: {symbol} | RSI: {last_rsi:.1f}")
                 
         except Exception as e:
             print(f"خطا در {symbol}: {e}")
 
     if not signals:
         print("سیگنالی یافت نشد.")
+        # 🛠 ارسال پیام تست به بله تا مطمئن شویم اتصال برقرار است
+        send_bale(f"🔍 اسکن بازار فارکس انجام شد.\n🕒 زمان: {now}\n\nدر این لحظه هیچ سیگنال معتبری در تایم‌فریم ۱ ساعته یافت نشد.")
         return
 
     msg = f"🚀 سیگنال‌های بازار فارکس (تایم‌فریم ۱ ساعته)\n🕒 زمان: {now}\n"
