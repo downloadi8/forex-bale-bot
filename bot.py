@@ -7,10 +7,14 @@ import numpy as np
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+# ایمپورت کردن تنظیمات از فایل config.py
 import config
 
 sys.stdout.reconfigure(encoding='utf-8')
 
+# ==========================================
+# تنظیمات بله
+# ==========================================
 BALE_URL = f"https://tapi.bale.ai/bot{config.BALE_TOKEN}/sendMessage"
 
 # ==========================================
@@ -28,10 +32,16 @@ SYMBOLS = {
 
 def send_bale(text):
     print("\n--- شروع ارسال به بله ---")
-    if not config.BALE_TOKEN or not config.BALE_CHAT_ID: return
+    if not config.BALE_TOKEN or not config.BALE_CHAT_ID:
+        print("❌ خطا: توکن یا چت آیدی بله در Secrets تنظیم نشده است.")
+        return
     try:
         response = requests.post(BALE_URL, json={"chat_id": config.BALE_CHAT_ID, "text": text}, timeout=15)
         print(f"✅ پاسخ سرور بله: کد {response.status_code}")
+        if response.status_code != 200:
+            print(f"❌ متن خطای بله: {response.text}")
+        else:
+            print("پیام با موفقیت تحویل بله داده شد.")
     except Exception as e:
         print(f"❌ خطای شبکه: {e}")
 
@@ -68,7 +78,6 @@ def get_trend_status(df):
 def analyze_symbol(symbol, name):
     try:
         # دریافت داده‌ها برای تایم‌فریم‌های مختلف
-        # برای تایم‌های بالاتر دوره طولانی‌تر می‌گیریم
         df_1h = yf.download(symbol, interval="1h", period="3mo", progress=False)
         df_5m = yf.download(symbol, interval="5m", period="1mo", progress=False)
         
@@ -81,8 +90,6 @@ def analyze_symbol(symbol, name):
         # تبدیل تایم‌فریم‌ها
         df_4h = df_1h.resample('4h').agg({'Open': 'first', 'High': 'max', 'Low': 'min', 'Close': 'last', 'Volume': 'sum'}).dropna()
         df_15m = df_5m.resample('15min').agg({'Open': 'first', 'High': 'max', 'Low': 'min', 'Close': 'last', 'Volume': 'sum'}).dropna()
-        
-        # برای تایم روزانه از داده‌های 1h (با بازه 3 ماهه) استفاده می‌کنیم
         df_1d = df_1h.resample('1D').agg({'Open': 'first', 'High': 'max', 'Low': 'min', 'Close': 'last', 'Volume': 'sum'}).dropna()
 
         # تحلیل روند هر تایم‌فریم
@@ -104,24 +111,20 @@ def analyze_symbol(symbol, name):
         true_range = np.max(ranges, axis=1)
         atr = true_range.rolling(14).mean().iloc[-1]
 
-        # تعیین سیگنال
+        # تعیین سیگنال (شرایط جدید: حداقل ۳ تایم‌فریم هم‌جهت)
         signal_type = ""
         entry, sl, tp = 0, 0, 0
         
-        if total_val == 5: # همه تایم‌فریم‌ها صعودی
-            signal_type = "🚀 خرید قوی (BUY)"
+        if total_val >= 3:
+            signal_type = "🚀 خرید (BUY)"
             entry = current_price
             sl = entry - (1.5 * atr)
             tp = entry + (3.0 * atr)
-        elif total_val == -5: # همه تایم‌فریم‌ها نزولی
-            signal_type = "🩸 فروش قوی (SELL)"
+        elif total_val <= -3:
+            signal_type = "🩸 فروش (SELL)"
             entry = current_price
             sl = entry + (1.5 * atr)
             tp = entry - (3.0 * atr)
-        elif total_val >= 3:
-            signal_type = "📈 تمایل صعودی (نیازمند تایید)"
-        elif total_val <= -3:
-            signal_type = "📉 تمایل نزولی (نیازمند تایید)"
         else:
             signal_type = "⚖️ بازار رنج / بدون سیگنال"
 
@@ -137,7 +140,8 @@ def analyze_symbol(symbol, name):
             "sl": sl,
             "tp": tp,
             "dec": dec,
-            "is_strong": abs(total_val) == 5
+            "is_signal": abs(total_val) >= 3,
+            "is_super_strong": abs(total_val) == 5
         }
     except Exception as e:
         print(f"❌ خطا در {symbol}: {e}")
@@ -148,15 +152,15 @@ def main():
     print(f"[{now}] شروع اسکن Top-Down (چند تایم‌فریمی)...")
     
     results = []
-    strong_signals = []
+    signals = []
 
     for symbol, name in SYMBOLS.items():
         print(f"بررسی {name}...")
         res = analyze_symbol(symbol, name)
         if res:
             results.append(res)
-            if res["is_strong"]:
-                strong_signals.append(res)
+            if res["is_signal"]:
+                signals.append(res)
 
     if not results:
         send_bale("❌ خطا در دریافت داده‌ها از بازار.")
@@ -166,13 +170,14 @@ def main():
     msg = f"🌐 رادار چند تایم‌فریمی بازار (Top-Down)\n🕒 زمان: {now}\n"
     msg += "━━━━━━━━━━━━━━━━━━\n"
 
-    # بخش اول: سیگنال‌های قوی (اگر وجود داشته باشد)
-    if strong_signals:
-        msg += "🔥 **سیگنال‌های قوی (همسویی کامل ۵ تایم‌فریم):**\n\n"
-        for sig in strong_signals:
+    # بخش اول: سیگنال‌ها
+    if signals:
+        msg += "🔥 **سیگنال‌های معاملاتی:**\n\n"
+        for sig in signals:
             d = sig["dec"]
+            super_tag = " ⭐(فوق‌قوی ۵ از ۵)" if sig["is_super_strong"] else ""
             msg += (
-                f"💎 {sig['name']} ({sig['symbol']})\n"
+                f"💎 {sig['name']} ({sig['symbol']}){super_tag}\n"
                 f"وضعیت: {sig['icons']}\n"
                 f"سیگنال: {sig['signal']}\n"
                 f"💰 ورود: {sig['entry']:.{d}f}\n"
@@ -181,12 +186,12 @@ def main():
                 "━━━━━━━━━━━━━━━━━━\n"
             )
     
-    # بخش دوم: گزارش کلی بازار
-    msg += "\n📊 **وضعیت کلی دارایی‌ها:**\n"
+    # بخش دوم: گزارش کلی بازار (برای آن‌هایی که سیگنال ندارند)
+    msg += "\n📊 **سایر دارایی‌ها (بدون سیگنال):**\n"
     msg += "*(1D | 4H | 1H | 15m | 5m)*\n\n"
     
     for sig in results:
-        if not sig["is_strong"]: # آن‌هایی که سیگنال قوی نبودند
+        if not sig["is_signal"]:
             msg += (
                 f"🔹 {sig['name']} ({sig['symbol']})\n"
                 f"وضعیت: {sig['icons']}\n"
