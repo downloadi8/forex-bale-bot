@@ -7,179 +7,197 @@ import numpy as np
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-# ایمپورت کردن تنظیمات از فایل config.py
 import config
 
 sys.stdout.reconfigure(encoding='utf-8')
 
-# ==========================================
-# تنظیمات بله (از config خوانده می‌شود)
-# ==========================================
 BALE_URL = f"https://tapi.bale.ai/bot{config.BALE_TOKEN}/sendMessage"
 
 # ==========================================
-# تنظیمات اسکن
+# لیست دارایی‌ها (فارکس، طلا، نفت)
 # ==========================================
-SYMBOLS = ['EURUSD=X', 'GBPUSD=X', 'USDJPY=X', 'AUDUSD=X', 'USDCAD=X']
-TIMEFRAME_ENTRY = "1h" # تایم‌فریم ورود
-TIMEFRAME_TREND = "4h" # تایم‌فریم تایید روند
+SYMBOLS = {
+    'EURUSD=X': 'یورو / دلار',
+    'GBPUSD=X': 'پوند / دلار',
+    'USDJPY=X': 'دلار / ین',
+    'AUDUSD=X': 'دلار استرالیا / دلار',
+    'USDCAD=X': 'دلار آمریکا / دلار کانادا',
+    'GC=F': 'طلا (Gold)',
+    'CL=F': 'نفت خام (Crude Oil)'
+}
 
 def send_bale(text):
     print("\n--- شروع ارسال به بله ---")
-    if not config.BALE_TOKEN or not config.BALE_CHAT_ID:
-        print("❌ خطا: توکن یا چت آیدی بله در Secrets تنظیم نشده است.")
-        return
-        
+    if not config.BALE_TOKEN or not config.BALE_CHAT_ID: return
     try:
-        response = requests.post(
-            BALE_URL, 
-            json={"chat_id": config.BALE_CHAT_ID, "text": text}, 
-            timeout=15
-        )
+        response = requests.post(BALE_URL, json={"chat_id": config.BALE_CHAT_ID, "text": text}, timeout=15)
         print(f"✅ پاسخ سرور بله: کد {response.status_code}")
-        if response.status_code != 200:
-            print(f"❌ متن خطای بله: {response.text}")
-        else:
-            print("پیام با موفقیت تحویل بله داده شد.")
     except Exception as e:
-        print(f"❌ خطای شبکه در ارسال به بله: {e}")
+        print(f"❌ خطای شبکه: {e}")
 
-def calculate_indicators(df):
-    # حل مشکل MultiIndex در yfinance
-    if isinstance(df.columns, pd.MultiIndex):
-        df.columns = df.columns.get_level_values(0)
+def calculate_ema(series, period):
+    return series.ewm(span=period, adjust=False).mean()
 
-    df['EMA20'] = df['Close'].ewm(span=20, adjust=False).mean()
-    df['EMA50'] = df['Close'].ewm(span=50, adjust=False).mean()
-    
-    delta = df['Close'].diff()
-    gain = (delta.where(delta > 0, 0)).rolling(window=14).mean()
-    loss = (-delta.where(delta < 0, 0)).rolling(window=14).mean()
+def calculate_rsi(series, period=14):
+    delta = series.diff()
+    gain = (delta.where(delta > 0, 0)).rolling(window=period).mean()
+    loss = (-delta.where(delta < 0, 0)).rolling(window=period).mean()
     rs = gain / loss
-    df['RSI'] = 100 - (100 / (1 + rs))
-    
-    high_low = df['High'] - df['Low']
-    high_close = np.abs(df['High'] - df['Close'].shift())
-    low_close = np.abs(df['Low'] - df['Close'].shift())
-    ranges = pd.concat([high_low, high_close, low_close], axis=1)
-    true_range = np.max(ranges, axis=1)
-    df['ATR'] = true_range.rolling(14).mean()
-    
-    return df
+    return 100 - (100 / (1 + rs))
+
+def get_trend_status(df):
+    """تحلیل روند بر اساس EMA20, EMA50 و RSI"""
+    if df.empty or len(df) < 50:
+        return "⚪", 0 # خنثی
+
+    close = df['Close']
+    ema20 = calculate_ema(close, 20).iloc[-1]
+    ema50 = calculate_ema(close, 50).iloc[-1]
+    rsi = calculate_rsi(close).iloc[-1]
+    current_price = close.iloc[-1]
+
+    # شرط صعودی: قیمت بالای EMA20، EMA20 بالای EMA50 و RSI بالای 50
+    if current_price > ema20 and ema20 > ema50 and rsi > 50:
+        return "🟢", 1
+    # شرط نزولی: قیمت زیر EMA20، EMA20 زیر EMA50 و RSI زیر 50
+    elif current_price < ema20 and ema20 < ema50 and rsi < 50:
+        return "🔴", -1
+    else:
+        return "🟡", 0 # رنج یا نامشخص
+
+def analyze_symbol(symbol, name):
+    try:
+        # دریافت داده‌ها برای تایم‌فریم‌های مختلف
+        # برای تایم‌های بالاتر دوره طولانی‌تر می‌گیریم
+        df_1h = yf.download(symbol, interval="1h", period="3mo", progress=False)
+        df_5m = yf.download(symbol, interval="5m", period="1mo", progress=False)
+        
+        if df_1h.empty or df_5m.empty: return None
+
+        # اصلاح MultiIndex
+        if isinstance(df_1h.columns, pd.MultiIndex): df_1h.columns = df_1h.columns.get_level_values(0)
+        if isinstance(df_5m.columns, pd.MultiIndex): df_5m.columns = df_5m.columns.get_level_values(0)
+
+        # تبدیل تایم‌فریم‌ها
+        df_4h = df_1h.resample('4h').agg({'Open': 'first', 'High': 'max', 'Low': 'min', 'Close': 'last', 'Volume': 'sum'}).dropna()
+        df_15m = df_5m.resample('15min').agg({'Open': 'first', 'High': 'max', 'Low': 'min', 'Close': 'last', 'Volume': 'sum'}).dropna()
+        
+        # برای تایم روزانه از داده‌های 1h (با بازه 3 ماهه) استفاده می‌کنیم
+        df_1d = df_1h.resample('1D').agg({'Open': 'first', 'High': 'max', 'Low': 'min', 'Close': 'last', 'Volume': 'sum'}).dropna()
+
+        # تحلیل روند هر تایم‌فریم
+        tf_1d_icon, tf_1d_val = get_trend_status(df_1d)
+        tf_4h_icon, tf_4h_val = get_trend_status(df_4h)
+        tf_1h_icon, tf_1h_val = get_trend_status(df_1h)
+        tf_15m_icon, tf_15m_val = get_trend_status(df_15m)
+        tf_5m_icon, tf_5m_val = get_trend_status(df_5m)
+
+        # محاسبه همسویی کل
+        total_val = tf_1d_val + tf_4h_val + tf_1h_val + tf_15m_val + tf_5m_val
+        current_price = float(df_5m['Close'].iloc[-1])
+
+        # محاسبه ATR برای حد ضرر در تایم ۱ ساعته
+        high_low = df_1h['High'] - df_1h['Low']
+        high_close = np.abs(df_1h['High'] - df_1h['Close'].shift())
+        low_close = np.abs(df_1h['Low'] - df_1h['Close'].shift())
+        ranges = pd.concat([high_low, high_close, low_close], axis=1)
+        true_range = np.max(ranges, axis=1)
+        atr = true_range.rolling(14).mean().iloc[-1]
+
+        # تعیین سیگنال
+        signal_type = ""
+        entry, sl, tp = 0, 0, 0
+        
+        if total_val == 5: # همه تایم‌فریم‌ها صعودی
+            signal_type = "🚀 خرید قوی (BUY)"
+            entry = current_price
+            sl = entry - (1.5 * atr)
+            tp = entry + (3.0 * atr)
+        elif total_val == -5: # همه تایم‌فریم‌ها نزولی
+            signal_type = "🩸 فروش قوی (SELL)"
+            entry = current_price
+            sl = entry + (1.5 * atr)
+            tp = entry - (3.0 * atr)
+        elif total_val >= 3:
+            signal_type = "📈 تمایل صعودی (نیازمند تایید)"
+        elif total_val <= -3:
+            signal_type = "📉 تمایل نزولی (نیازمند تایید)"
+        else:
+            signal_type = "⚖️ بازار رنج / بدون سیگنال"
+
+        # تعیین تعداد اعشار
+        dec = 2 if ("JPY" in symbol or symbol in ['GC=F', 'CL=F']) else 4
+
+        return {
+            "name": name,
+            "symbol": symbol.replace("=X", "").replace("=F", ""),
+            "icons": f"1D:{tf_1d_icon} 4H:{tf_4h_icon} 1H:{tf_1h_icon} 15m:{tf_15m_icon} 5m:{tf_5m_icon}",
+            "signal": signal_type,
+            "entry": entry,
+            "sl": sl,
+            "tp": tp,
+            "dec": dec,
+            "is_strong": abs(total_val) == 5
+        }
+    except Exception as e:
+        print(f"❌ خطا در {symbol}: {e}")
+        return None
 
 def main():
     now = datetime.now(ZoneInfo("Asia/Tehran")).strftime("%Y/%m/%d - %H:%M")
-    print(f"[{now}] شروع اسکن چند تایم‌فریمی بازار فارکس...")
+    print(f"[{now}] شروع اسکن Top-Down (چند تایم‌فریمی)...")
     
-    signals = []
-    
-    for symbol in SYMBOLS:
-        try:
-            # دریافت داده‌های ۱ ساعته (برای ۳ ماه اخیر تا داده کافی برای ۴ ساعته داشته باشیم)
-            df_1h = yf.download(symbol, interval="1h", period="3mo", progress=False)
-            if df_1h.empty or len(df_1h) < 50:
-                continue
-                
-            if isinstance(df_1h.columns, pd.MultiIndex):
-                df_1h.columns = df_1h.columns.get_level_values(0)
-                
-            # تبدیل داده‌های ۱ ساعته به ۴ ساعته (Resample)
-            df_4h = df_1h.resample('4h').agg({
-                'Open': 'first',
-                'High': 'max',
-                'Low': 'min',
-                'Close': 'last',
-                'Volume': 'sum'
-            }).dropna()
+    results = []
+    strong_signals = []
 
-            if len(df_4h) < 50:
-                continue
+    for symbol, name in SYMBOLS.items():
+        print(f"بررسی {name}...")
+        res = analyze_symbol(symbol, name)
+        if res:
+            results.append(res)
+            if res["is_strong"]:
+                strong_signals.append(res)
 
-            # محاسبه اندیکاتورها
-            df_1h = calculate_indicators(df_1h)
-            df_4h['EMA50'] = df_4h['Close'].ewm(span=50, adjust=False).mean()
-
-            last_1h = df_1h.iloc[-1]
-            prev_1h = df_1h.iloc[-2]
-            
-            last_4h_close = float(df_4h['Close'].iloc[-1])
-            last_4h_ema50 = float(df_4h['EMA50'].iloc[-1])
-            
-            # تبدیل صریح به عدد
-            last_close = float(last_1h['Close'])
-            last_ema20 = float(last_1h['EMA20'])
-            last_ema50 = float(last_1h['EMA50'])
-            last_rsi = float(last_1h['RSI'])
-            last_atr = float(last_1h['ATR'])
-            
-            prev_ema20 = float(prev_1h['EMA20'])
-            prev_ema50 = float(prev_1h['EMA50'])
-            
-            # 🛠️ فیلتر تایم ۴ ساعته (Multi-Timeframe Filter)
-            is_trend_up = last_4h_close > last_4h_ema50
-            is_trend_down = last_4h_close < last_4h_ema50
-
-            # سیگنال خرید فقط اگر روند ۴ ساعته صعودی باشد
-            is_buy = is_trend_up and (prev_ema20 <= prev_ema50) and (last_ema20 > last_ema50) and (50 <= last_rsi <= 70)
-            
-            # سیگنال فروش فقط اگر روند ۴ ساعته نزولی باشد
-            is_sell = is_trend_down and (prev_ema20 >= prev_ema50) and (last_ema20 < last_ema50) and (30 <= last_rsi <= 50)
-            
-            if is_buy or is_sell:
-                if is_buy:
-                    sl = last_close - (1.5 * last_atr)
-                    tp = last_close + (3.0 * last_atr)
-                    sig_type = "🟢 خرید (BUY)"
-                    trend_status = "صعودی (بالای EMA50)"
-                else:
-                    sl = last_close + (1.5 * last_atr)
-                    tp = last_close - (3.0 * last_atr)
-                    sig_type = "🔴 فروش (SELL)"
-                    trend_status = "نزولی (زیر EMA50)"
-                    
-                dec = 2 if "JPY" in symbol else 4
-                
-                signals.append({
-                    "symbol": symbol.replace("=X", ""),
-                    "type": sig_type,
-                    "trend": trend_status,
-                    "entry": last_close,
-                    "sl": sl,
-                    "tp": tp,
-                    "rsi": last_rsi,
-                    "dec": dec
-                })
-                print(f"✅ سیگنال {sig_type} برای {symbol} (تایید روند ۴ ساعته)")
-            else:
-                print(f"ℹ️ بدون سیگنال: {symbol} | RSI: {last_rsi:.1f} | روند 4H: {'صعودی' if is_trend_up else 'نزولی'}")
-                
-        except Exception as e:
-            print(f"❌ خطا در {symbol}: {e}")
-
-    if not signals:
-        print("سیگنالی یافت نشد.")
-        test_msg = f"🔍 اسکن چند تایم‌فریمی انجام شد.\n🕒 زمان: {now}\n\nدر این لحظه هیچ سیگنال معتبری با تایید روند ۴ ساعته یافت نشد."
-        send_bale(test_msg)
+    if not results:
+        send_bale("❌ خطا در دریافت داده‌ها از بازار.")
         return
 
-    msg = f"🚀 سیگنال‌های حرفه‌ای فارکس (MTF)\n🕒 زمان: {now}\n"
+    # ساخت پیام
+    msg = f"🌐 رادار چند تایم‌فریمی بازار (Top-Down)\n🕒 زمان: {now}\n"
     msg += "━━━━━━━━━━━━━━━━━━\n"
+
+    # بخش اول: سیگنال‌های قوی (اگر وجود داشته باشد)
+    if strong_signals:
+        msg += "🔥 **سیگنال‌های قوی (همسویی کامل ۵ تایم‌فریم):**\n\n"
+        for sig in strong_signals:
+            d = sig["dec"]
+            msg += (
+                f"💎 {sig['name']} ({sig['symbol']})\n"
+                f"وضعیت: {sig['icons']}\n"
+                f"سیگنال: {sig['signal']}\n"
+                f"💰 ورود: {sig['entry']:.{d}f}\n"
+                f"🛑 حد ضرر: {sig['sl']:.{d}f}\n"
+                f"🎯 حد سود: {sig['tp']:.{d}f}\n"
+                "━━━━━━━━━━━━━━━━━━\n"
+            )
     
-    for sig in signals:
-        d = sig["dec"]
-        msg += (
-            f"\n💱 جفت‌ارز: {sig['symbol']}\n"
-            f"📊 نوع سیگنال: {sig['type']}\n"
-            f"📈 روند ۴ ساعته: {sig['trend']}\n"
-            f"💰 قیمت ورود: {sig['entry']:.{d}f}\n"
-            f"🛑 حد ضرر: {sig['sl']:.{d}f}\n"
-            f"🎯 حد سود: {sig['tp']:.{d}f}\n"
-            f"📊 RSI (1H): {sig['rsi']:.1f}\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-        )
-        
+    # بخش دوم: گزارش کلی بازار
+    msg += "\n📊 **وضعیت کلی دارایی‌ها:**\n"
+    msg += "*(1D | 4H | 1H | 15m | 5m)*\n\n"
+    
+    for sig in results:
+        if not sig["is_strong"]: # آن‌هایی که سیگنال قوی نبودند
+            msg += (
+                f"🔹 {sig['name']} ({sig['symbol']})\n"
+                f"وضعیت: {sig['icons']}\n"
+                f"تحلیل: {sig['signal']}\n\n"
+            )
+
+    msg += "━━━━━━━━━━━━━━━━━━\n"
+    msg += "🟢=صعودی | 🔴=نزولی | 🟡=رنج/خنثی"
+
     send_bale(msg)
-    print("پایان اجرای ربات.")
+    print("گزارش به بله ارسال شد.")
 
 if __name__ == "__main__":
     main()
