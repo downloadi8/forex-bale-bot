@@ -7,14 +7,15 @@ import numpy as np
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+# ایمپورت کردن تنظیمات از فایل config.py
+import config
+
 sys.stdout.reconfigure(encoding='utf-8')
 
 # ==========================================
-# تنظیمات بله
+# تنظیمات بله (از config خوانده می‌شود)
 # ==========================================
-BALE_TOKEN = os.getenv("BALE_TOKEN")
-BALE_CHAT_ID = os.getenv("BALE_CHAT_ID")
-BALE_URL = f"https://tapi.bale.ai/bot{BALE_TOKEN}/sendMessage"
+BALE_URL = f"https://tapi.bale.ai/bot{config.BALE_TOKEN}/sendMessage"
 
 # ==========================================
 # تنظیمات اسکن
@@ -24,12 +25,16 @@ TIMEFRAME = "1h"
 
 def send_bale(text):
     print("\n--- شروع ارسال به بله ---")
-    if not BALE_TOKEN or not BALE_CHAT_ID:
+    if not config.BALE_TOKEN or not config.BALE_CHAT_ID:
         print("❌ خطا: توکن یا چت آیدی بله در Secrets تنظیم نشده است.")
         return
         
     try:
-        response = requests.post(BALE_URL, json={"chat_id": BALE_CHAT_ID, "text": text}, timeout=15)
+        response = requests.post(
+            BALE_URL, 
+            json={"chat_id": config.BALE_CHAT_ID, "text": text}, 
+            timeout=15
+        )
         print(f"✅ پاسخ سرور بله: کد {response.status_code}")
         if response.status_code != 200:
             print(f"❌ متن خطای بله: {response.text}")
@@ -77,6 +82,7 @@ def main():
             last = df.iloc[-1]
             prev = df.iloc[-2]
             
+            # تبدیل صریح به عدد برای جلوگیری از خطای Series
             last_close = float(last['Close'])
             last_ema20 = float(last['EMA20'])
             last_ema50 = float(last['EMA50'])
