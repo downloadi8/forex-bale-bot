@@ -9,23 +9,37 @@ from zoneinfo import ZoneInfo
 
 sys.stdout.reconfigure(encoding='utf-8')
 
+# ==========================================
+# تنظیمات بله
+# ==========================================
 BALE_TOKEN = os.getenv("BALE_TOKEN")
 BALE_CHAT_ID = os.getenv("BALE_CHAT_ID")
 BALE_URL = f"https://tapi.bale.ai/bot{BALE_TOKEN}/sendMessage"
 
-# جفت‌ارزهای اصلی
+# ==========================================
+# تنظیمات اسکن
+# ==========================================
 SYMBOLS = ['EURUSD=X', 'GBPUSD=X', 'USDJPY=X', 'AUDUSD=X', 'USDCAD=X']
 TIMEFRAME = "1h"
 
 def send_bale(text):
-    if not BALE_TOKEN or not BALE_CHAT_ID: return
+    print("\n--- شروع ارسال به بله ---")
+    if not BALE_TOKEN or not BALE_CHAT_ID:
+        print("❌ خطا: توکن یا چت آیدی بله در Secrets تنظیم نشده است.")
+        return
+        
     try:
-        requests.post(BALE_URL, json={"chat_id": BALE_CHAT_ID, "text": text}, timeout=15)
+        response = requests.post(BALE_URL, json={"chat_id": BALE_CHAT_ID, "text": text}, timeout=15)
+        print(f"✅ پاسخ سرور بله: کد {response.status_code}")
+        if response.status_code != 200:
+            print(f"❌ متن خطای بله: {response.text}")
+        else:
+            print("پیام با موفقیت تحویل بله داده شد.")
     except Exception as e:
-        print("Bale Error:", e)
+        print(f"❌ خطای شبکه در ارسال به بله: {e}")
 
 def calculate_indicators(df):
-    # 🛠 رفع مشکل MultiIndex در yfinance
+    # حل مشکل MultiIndex در yfinance
     if isinstance(df.columns, pd.MultiIndex):
         df.columns = df.columns.get_level_values(0)
 
@@ -63,7 +77,6 @@ def main():
             last = df.iloc[-1]
             prev = df.iloc[-2]
             
-            # 🛠 تبدیل صریح به عدد برای جلوگیری از خطای Series
             last_close = float(last['Close'])
             last_ema20 = float(last['EMA20'])
             last_ema50 = float(last['EMA50'])
@@ -102,12 +115,13 @@ def main():
                 print(f"ℹ️ بدون سیگنال: {symbol} | RSI: {last_rsi:.1f}")
                 
         except Exception as e:
-            print(f"خطا در {symbol}: {e}")
+            print(f"❌ خطا در {symbol}: {e}")
 
     if not signals:
         print("سیگنالی یافت نشد.")
-        # 🛠 ارسال پیام تست به بله تا مطمئن شویم اتصال برقرار است
-        send_bale(f"🔍 اسکن بازار فارکس انجام شد.\n🕒 زمان: {now}\n\nدر این لحظه هیچ سیگنال معتبری در تایم‌فریم ۱ ساعته یافت نشد.")
+        # ارسال پیام تست حتی در صورت نبود سیگنال
+        test_msg = f"🔍 اسکن بازار فارکس انجام شد.\n🕒 زمان: {now}\n\nدر این لحظه هیچ سیگنال معتبری در تایم‌فریم ۱ ساعته یافت نشد."
+        send_bale(test_msg)
         return
 
     msg = f"🚀 سیگنال‌های بازار فارکس (تایم‌فریم ۱ ساعته)\n🕒 زمان: {now}\n"
@@ -126,7 +140,7 @@ def main():
         )
         
     send_bale(msg)
-    print("گزارش به بله ارسال شد.")
+    print("پایان اجرای ربات.")
 
 if __name__ == "__main__":
     main()
